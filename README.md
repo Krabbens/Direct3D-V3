@@ -20,7 +20,7 @@ Shuang Wu<sup>1,2</sup>, Jiachen Qian<sup>2,3</sup>, Youtian Lin<sup>1</sup>, Fe
 
 Direct3D-V3 generates diverse, high-fidelity 3D meshes by modeling raw SDF voxel grids directly with latent-free diffusion transformers, removing the VAE bottleneck used by latent diffusion pipelines.
 
-This fork adds an MLX backend for geometry refinement on Apple Silicon and a streaming trainer for local meshes. See [Apple Silicon setup, inference, and training](README-MLX.md).
+This fork adds an MLX backend for geometry refinement on Apple Silicon, calibrated multi-view silhouettes, and a streaming trainer for local meshes. See [Apple Silicon setup, inference, and training](README-MLX.md).
 
 > **The released model generates meshes with substantially finer surface detail than the version evaluated in the paper.** For image conditioning, we now combine features from four DINOv3 layers. Switching to the Muon optimizer both accelerated training convergence and improved the quality of the generated meshes.
 

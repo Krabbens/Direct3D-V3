@@ -34,6 +34,43 @@ Use `--context features.npy` in place of `--image` to supply precomputed DINOv3 
 
 The defaults are BF16, a decoder tile size of 256 and a limit of 16,384 surface patches per stage. Smaller tiles reduce decoder working memory. Reducing the patch limit also reduces the spatial detail budget because the pipeline rescales the coarse geometry to fit. `--bits 8` and `--bits 4` opt into MLX weight quantization for supported large linear layers.
 
+## Create or refine geometry from multiple views
+
+Use calibrated views of the same object. Supply RGBA images, separate grayscale masks with white foreground, or set `"white_background": true` for a clean white background. Keep the whole silhouette and some background inside each image. Camera positions, reconstruction bounds, and an existing mesh must share a coordinate system.
+
+```json
+{
+  "reference": 0,
+  "target": [0, 0, 0],
+  "bounds": [[-0.65, -0.5, -0.65], [0.65, 0.5, 0.65]],
+  "hull_resolution": 128,
+  "margin_px": 2,
+  "views": [
+    {"image": "front.png", "eye": [0, 0.25, 2.4], "fov_y_degrees": 35},
+    {"image": "side.jpg", "mask": "side-mask.png", "eye": [2.4, 0.25, 0], "fov_y_degrees": 35},
+    {"image": "rear.png", "eye": [0, 0.25, -2.4], "fov_y_degrees": 35}
+  ]
+}
+```
+
+Paths are relative to the manifest. Each view takes `eye` and optionally its own `target` and `up` (which defaults to Y-up). You can also supply a row-major OpenGL `camera_to_world` matrix. Its columns point right, up and backward, and the camera looks along local −Z. For a calibrated or cropped image, replace `fov_y_degrees` with `"intrinsics": [fx, fy, cx, cy]` in pixels.
+
+```bash
+# Inspect the intersection of the silhouettes without loading weights.
+.venv/bin/python -m direct3d_mlx.infer --views capture/views.json \
+  --hull-only --output output/visual-hull.glb
+
+# Start from the visual hull and refine through the 1024³ stage.
+.venv/bin/python -m direct3d_mlx.infer --views capture/views.json \
+  --resolution 1024 --output output/multiview.glb
+
+# Refine a mesh already aligned with the cameras.
+.venv/bin/python -m direct3d_mlx.infer --views capture/views.json \
+  --coarse-mesh coarse.glb --resolution 1024 --output output/refined.glb
+```
+
+The supplied views intersect to form a coarse visual hull when no mesh is provided. The published DiT uses the selected `reference` image to predict surface details. The other views constrain the zero level set at each exported stage by removing geometry outside their silhouettes. `margin_px` expands the silhouettes to tolerate small registration errors. Output coordinates remain in the calibrated world frame, so you can use the exported mesh as the next pass's coarse input and select a different `reference`. Wider camera coverage constrains the visible outline more tightly. Surface recesses hidden in all silhouettes depend on the input geometry and the learned prior.
+
 ## Train from streamed meshes
 
 ```bash

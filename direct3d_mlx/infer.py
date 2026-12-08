@@ -9,6 +9,7 @@ import numpy as np
 from .data import local_image, rgb_context
 from .geometry import coarse_patches, extract_mesh, load_mesh
 from .model import Config, SparseDiT
+from .multiview import MultiViewInput
 from .pipeline import DEFAULT_MODEL, RESOLUTIONS, Direct3DV3MLXPipeline
 from .sampling import sample
 from .train import configure_metal, read_checkpoint
@@ -47,7 +48,9 @@ def main():
     image = parser.add_mutually_exclusive_group(required=True)
     image.add_argument("--image", type=Path, help="Foreground RGBA image for the pretrained checkpoint.")
     image.add_argument("--context", type=Path, help="Single-stage DINOv3 context as an NPY array.")
-    parser.add_argument("--coarse-mesh", type=Path, required=True, help="Aligned OBJ, GLB or PLY.")
+    image.add_argument("--views", type=Path, help="JSON manifest of calibrated views and silhouette masks.")
+    parser.add_argument("--coarse-mesh", type=Path, help="Aligned OBJ, GLB or PLY. Optional with --views.")
+    parser.add_argument("--hull-only", action="store_true", help="Export the visual hull without running diffusion.")
     parser.add_argument("--output", type=Path, default=Path("output/mlx.glb"))
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--checkpoint", type=Path, help="Published or compatible PyTorch stage weights.")
@@ -69,10 +72,25 @@ def main():
     args = parser.parse_args()
     if args.max_tokens <= 0 or args.tile <= 0:
         parser.error("--max-tokens and --tile must be positive.")
+    if not args.views and not args.coarse_mesh:
+        parser.error("Provide --coarse-mesh or calibrated --views.")
+    if args.hull_only and (not args.views or args.coarse_mesh or args.checkpoint or args.trained):
+        parser.error("--hull-only requires --views with reconstruction bounds.")
     if args.trained and (args.context or args.bits):
         parser.error("Use --image and unquantized weights with a locally trained checkpoint.")
+    if args.trained and args.views:
+        parser.error("Calibrated --views use the published geometry checkpoint.")
     if not args.trained and args.resolution is not None and args.resolution not in RESOLUTIONS:
         parser.error(f"Choose a published stage from {RESOLUTIONS}.")
+    views = MultiViewInput.from_manifest(args.views) if args.views else None
+    if views is not None and args.coarse_mesh is None and views.bounds is None:
+        parser.error("Set bounds in the views manifest to create a mesh without --coarse-mesh.")
+    if args.hull_only:
+        mesh = views.visual_hull()
+        args.output.parent.mkdir(exist_ok=True, parents=True)
+        mesh.export(args.output)
+        print(f"{args.output} | {len(mesh.faces):,} triangles | visual hull")
+        return
     info = configure_metal()
     print(f"{info['device_name']} | {args.precision}", flush=True)
     dtype = mx.bfloat16 if args.precision == "bf16" else mx.float16
@@ -86,6 +104,7 @@ def main():
         features = np.load(args.context, allow_pickle=False) if args.context else None
         mesh = pipeline(
             args.image, args.coarse_mesh, resolution=args.resolution or 512,
+            views=views,
             single_stage=args.single_stage or args.context is not None, checkpoint=args.checkpoint,
             context=features, num_inference_steps=args.steps, guidance_scale=args.cfg, max_tokens=args.max_tokens,
             mc_threshold=args.mc_threshold, seed=args.seed,

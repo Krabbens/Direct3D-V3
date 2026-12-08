@@ -3,4 +3,5 @@ numpy>=2.0,<2.5
 huggingface-hub>=1.0,<3.0
 Pillow>=11
 scikit-image>=0.25
+scipy>=1.13
 trimesh>=4.8

@@ -66,12 +66,17 @@ def load_mesh(path):
     return mesh
 
 
-def normalize_mesh(mesh):
+def _mesh_normalization(mesh):
     bounds = mesh.bounds
     extent = (bounds[1] - bounds[0]).max()
     if not np.isfinite(extent) or extent <= 0:
         raise ValueError("The mesh must have a finite, nonzero extent.")
-    return (mesh.vertices - bounds.mean(axis=0)) * (0.95 / extent)
+    return bounds.mean(axis=0), 0.95 / extent
+
+
+def normalize_mesh(mesh):
+    center, scale = _mesh_normalization(mesh)
+    return (mesh.vertices - center) * scale
 
 
 def surface_patches(vertices, faces, resolution, patch_size):
@@ -94,15 +99,17 @@ def surface_patches(vertices, faces, resolution, patch_size):
     return np.argwhere(np.asarray(mask)).astype(np.int32)
 
 
-def coarse_patches(mesh, resolution, patch_size, max_tokens):
-    vertices = normalize_mesh(mesh)
+def coarse_patches(mesh, resolution, patch_size, max_tokens, *, return_transform=False):
+    """Optionally return the center and scale mapping mesh positions to the voxel grid."""
+    center, normalization = _mesh_normalization(mesh)
+    vertices = (mesh.vertices - center) * normalization
     scale = 1.0
     while scale >= 1 / resolution:
         coords = surface_patches(vertices * scale, mesh.faces, resolution, patch_size)
         if not len(coords):
             raise ValueError("The coarse mesh produced no surface patches.")
         if len(coords) <= max_tokens:
-            return coords
+            return (coords, center, normalization * scale) if return_transform else coords
         # Surface token count grows roughly with area. Recheck after each resize.
         scale *= min(0.99, max(0.5, (max_tokens / len(coords)) ** 0.5))
     raise ValueError(f"The coarse geometry cannot fit the limit of {max_tokens} patches.")

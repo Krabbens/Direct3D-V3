@@ -11,6 +11,7 @@ from .checkpoints import load_pretrained, quantize, resolve
 from .dino import DINOv3, image_pixels
 from .geometry import coarse_patches, extract_mesh, load_mesh
 from .model import Config, SparseDiT
+from .multiview import MultiViewInput
 from .sampling import sample
 
 RESOLUTIONS = (512, 1024, 1536)
@@ -50,9 +51,10 @@ class Direct3DV3MLXPipeline:
     def _config(self, filename):
         return json.loads(self._file(filename).read_text(encoding="utf-8"))
 
-    def __call__(self, image, coarse_mesh, *, resolution=512, single_stage=False, checkpoint=None,
-                 context=None, num_inference_steps=None, guidance_scale=None, max_tokens=16384,
-                 seed=2026, mc_threshold=None, on_sampling_step=None):
+    def __call__(self, image=None, coarse_mesh=None, *, views=None, resolution=512, single_stage=False,
+                 checkpoint=None, context=None, num_inference_steps=None, guidance_scale=None,
+                 max_tokens=16384, seed=2026, mc_threshold=None, on_sampling_step=None):
+        """Generate a mesh. Calibrated views preserve the input world coordinate system."""
         if resolution not in RESOLUTIONS:
             raise ValueError(f"Choose a resolution from {RESOLUTIONS}.")
         if type(max_tokens) is not int or max_tokens < 1:
@@ -62,7 +64,23 @@ class Direct3DV3MLXPipeline:
         stages = (resolution,) if single_stage else tuple(r for r in RESOLUTIONS if r <= resolution)
         if context is not None and len(stages) > 1:
             raise ValueError("Precomputed context requires single-stage inference.")
-        mesh = coarse_mesh if isinstance(coarse_mesh, trimesh.Trimesh) else load_mesh(coarse_mesh)
+        if views is not None:
+            if image is not None or context is not None:
+                raise ValueError("Calibrated views supply their own reference image.")
+            if not isinstance(views, MultiViewInput):
+                views = MultiViewInput.from_manifest(views)
+            image = views.reference_image
+        if coarse_mesh is None:
+            if views is None:
+                raise ValueError("Provide a coarse mesh or calibrated views with reconstruction bounds.")
+            mesh = views.visual_hull()
+        else:
+            mesh = coarse_mesh if isinstance(coarse_mesh, trimesh.Trimesh) else load_mesh(coarse_mesh)
+        if views is not None:
+            reference_to_world = np.eye(4)
+            reference_to_world[:3, :3] = views.reference_rotation
+            mesh = mesh.copy()
+            mesh.apply_transform(reference_to_world.T)
         folders = {stage: self.index[f"shape_transformers_{stage}"] for stage in stages}
         configs = {stage: self._config(f"{folder}/config.json") for stage, folder in folders.items()}
         for stage, spec in configs.items():
@@ -92,7 +110,12 @@ class Direct3DV3MLXPipeline:
 
         for stage, spec in configs.items():
             config = Config(**spec["denoiser"])
-            xyz = coarse_patches(mesh, stage, config.patch_size, max_tokens)
+            if views is None:
+                xyz = coarse_patches(mesh, stage, config.patch_size, max_tokens)
+            else:
+                xyz, center, scale = coarse_patches(
+                    mesh, stage, config.patch_size, max_tokens, return_transform=True
+                )
             weights = checkpoint or self._file(f"{folders[stage]}/model.safetensors")
             model = quantize(load_pretrained(SparseDiT(config, self.tile), weights, self.dtype), self.bits)
             options = spec["sampling"].copy()
@@ -108,5 +131,13 @@ class Direct3DV3MLXPipeline:
             del model
             mx.clear_cache()
             level = spec["mc_threshold"] if mc_threshold is None else mc_threshold
-            mesh = extract_mesh(np.asarray(field.astype(mx.float32)), xyz, stage, config.patch_size, threshold=level)
+            sdf = np.asarray(field.astype(mx.float32))
+            if views is not None:
+                sdf = views.constrain_field(sdf, xyz, stage, config.patch_size, center, scale, level)
+            mesh = extract_mesh(sdf, xyz, stage, config.patch_size, threshold=level)
+            if views is not None:
+                mesh.apply_scale(1 / scale)
+                mesh.apply_translation(center)
+        if views is not None:
+            mesh.apply_transform(reference_to_world)
         return mesh
