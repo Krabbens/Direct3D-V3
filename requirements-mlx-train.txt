@@ -1,0 +1,3 @@
+-r requirements-mlx.txt
+point-cloud-utils==0.34.0
+pyarrow>=20
